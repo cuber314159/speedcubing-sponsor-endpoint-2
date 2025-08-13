@@ -1,0 +1,73 @@
+// /api/speedcubing-sponsorships.js
+
+const COUNTRY = 'GB';
+const WINDOW_PAST_DAYS = 180;
+const WINDOW_FUTURE_DAYS = 365;
+const UA = 'speedcubing.org-sponsorship-bot/1.0 (+contact@speedcubing.org)';
+
+function ymd(d) { return d.toISOString().slice(0, 10); }
+
+async function listUKCompetitions() {
+  const start = new Date(); start.setDate(start.getDate() - WINDOW_PAST_DAYS);
+  const end = new Date(); end.setDate(end.getDate() + WINDOW_FUTURE_DAYS);
+  const url = `https://www.worldcubeassociation.org/competitions?start=${ymd(start)}&end=${ymd(end)}&country_iso2=${COUNTRY}`;
+  const res = await fetch(url, { headers: { 'Accept': 'application/json', 'User-Agent': UA } });
+  if (!res.ok) throw new Error(`WCA list error ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
+}
+
+function isSponsored(html) {
+  return /(>\s*)Speedcubing\.org(\s*<)/i.test(html) ||
+         /This competition will be sponsored by\s+Speedcubing\.org/i.test(html);
+}
+
+async function checkCompetition(c) {
+  const url = c.url || `https://www.worldcubeassociation.org/competitions/${c.id}`;
+  const res = await fetch(url, { headers: { 'User-Agent': UA } });
+  if (!res.ok) return null;
+  const html = await res.text();
+  if (!isSponsored(html)) return null;
+  return {
+    id: c.id,
+    name: c.name,
+    city: c.city,
+    country_iso2: c.country_iso2,
+    start_date: c.start_date,
+    end_date: c.end_date,
+    url
+  };
+}
+
+// Vercel Node/Edge-compatible handler (Node runtime)
+export default async function handler(req, res) {
+  try {
+    const comps = await listUKCompetitions();
+
+    // polite concurrency
+    const limit = 6;
+    const q = comps.slice();
+    const results = [];
+    async function worker() {
+      while (q.length) {
+        const c = q.shift();
+        try {
+          const item = await checkCompetition(c);
+          if (item) results.push(item);
+          await new Promise(r => setTimeout(r, 200));
+        } catch {}
+      }
+    }
+    await Promise.all(Array.from({ length: limit }, worker));
+
+    const today = ymd(new Date());
+    const sorted = results.sort((a, b) => a.start_date.localeCompare(b.start_date));
+    const upcoming = sorted.filter(d => d.end_date >= today);
+    const past = sorted.filter(d => d.end_date < today).reverse();
+
+    res.setHeader('Cache-Control', 's-maxage=21600, stale-while-revalidate=86400');
+    res.status(200).json({ updated_at: new Date().toISOString(), upcoming, past });
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+}
