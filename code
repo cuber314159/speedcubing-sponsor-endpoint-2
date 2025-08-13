@@ -1,5 +1,5 @@
 // /api/speedcubing-sponsorships.js
-
+vercel.json
 const COUNTRY = 'GB';
 const WINDOW_PAST_DAYS = 180;
 const WINDOW_FUTURE_DAYS = 365;
